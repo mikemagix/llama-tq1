@@ -913,3 +913,41 @@ void dequantize_tq2_0(device const block_tq2_0 * xb, short il, thread type4x4 & 
 
     reg = (type4x4) reg_f;
 }
+
+template <typename type4x4>
+void dequantize_tq1_0(device const block_tq1_0 * xb, short il, thread type4x4 & reg) {
+    device const uint8_t * qs = xb->qs;
+    device const uint8_t * qh = xb->qh;
+    const float d = xb->d;
+
+    // 5 trits per byte (base 3), interleaved element order:
+    // e < 160: qs[e % 32], trit e / 32
+    // e < 240: qs[32 + e % 16], trit (e - 160) / 16
+    // else: qh[(e - 240) % 4], trit (e - 240) / 4
+    const short base = il * 16;
+    const int pow3[5] = {1, 3, 9, 27, 81};
+
+    float4x4 reg_f;
+    for (int k = 0; k < 16; k++) {
+        const int i = base + k;
+        int byte;
+        int n;
+        if (i < 160) {
+            n = i >> 5;
+            byte = qs[i & 31];
+        } else if (i < 240) {
+            const int e = i - 160;
+            n = e >> 4;
+            byte = qs[32 + (e & 15)];
+        } else {
+            const int e = i - 240;
+            n = e >> 2;
+            byte = qh[e & 3];
+        }
+        const int q = (byte * pow3[n]) & 0xFF;
+        const int xi = (q * 3) >> 8;
+        reg_f[k/4][k%4] = d * (float)(xi - 1);
+    }
+
+    reg = (type4x4) reg_f;
+}
