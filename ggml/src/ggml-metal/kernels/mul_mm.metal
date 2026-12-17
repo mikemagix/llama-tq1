@@ -1196,6 +1196,7 @@ typedef decltype(kernel_mul_mm_w64<block_q4_0, 2, dequantize_q4_0, 64>) mul_mm_w
 template [[host_name("kernel_mul_mm_w64_ptq1_0_f32")]] kernel mul_mm_w64_t kernel_mul_mm_w64<block_ptq1_0, 8, dequantize_ptq1_0, 64>;
 template [[host_name("kernel_mul_mm_w64_pq2_0_f32")]]  kernel mul_mm_w64_t kernel_mul_mm_w64<block_pq2_0,  8, dequantize_pq2_0, 64>;
 template [[host_name("kernel_mul_mm_w64_q4_0_f32")]]   kernel mul_mm_w64_t kernel_mul_mm_w64<block_q4_0,   2, dequantize_q4_0, 64>;
+template [[host_name("kernel_mul_mm_w64_tq1_0_f32")]]  kernel mul_mm_w64_t kernel_mul_mm_w64<block_tq1_0, 16, dequantize_tq1_0, 64>;
 #endif
 
 typedef decltype(kernel_mul_mm<half, half4x4, simdgroup_half8x8, half, half2x4, simdgroup_half8x8, float4x4, 1, dequantize_f32, float, float4x4, float, float2x4>) mul_mm_t;
