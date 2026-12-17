@@ -1222,10 +1222,14 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
     const int16_t r2   = (int16_t) (ne12 / op->src[0]->ne[2]);
     const int16_t r3   = (int16_t) (ne13 / op->src[0]->ne[3]);
 
-    // GGML_METAL_MM_W64=1: 64 x 64 output tile (kernel_mul_mm_w64) for PTQ1_0 / PQ2_0 / Q4_0 / TQ1_0 weights on GPUs
-    // without tensor units, ne00 % 32 == 0; each dequantized weight feeds 64 src1 columns instead of 32
-    static const bool w64_env = getenv("GGML_METAL_MM_W64") && atoi(getenv("GGML_METAL_MM_W64")) == 1;
-    const bool w64 = w64_env && !has_tensor && !bc_inp && tsrc1 == GGML_TYPE_F32 &&
+    // GGML_METAL_MM_W64: 64 x 64 output tile (kernel_mul_mm_w64) for PTQ1_0 / PQ2_0 / Q4_0 /
+    // TQ1_0 weights on GPUs without tensor units, ne00 % 32 == 0; each dequantized weight
+    // feeds 64 src1 columns instead of 32. TQ1_0 is on by default (M2 Pro, Loyal 6GB:
+    // pp512 85 -> 96, pp2048 83 -> 95, pp8192 76 -> 92, pp32768 67 -> 80 t/s).
+    // GGML_METAL_MM_W64=0 disables the tile everywhere, =1 also enables it for the other types.
+    static const int w64_env = getenv("GGML_METAL_MM_W64") ? atoi(getenv("GGML_METAL_MM_W64")) : -1;
+    const bool w64 = (w64_env == 1 || (w64_env < 0 && tsrc0 == GGML_TYPE_TQ1_0)) &&
+        !has_tensor && !bc_inp && tsrc1 == GGML_TYPE_F32 &&
         (tsrc0 == GGML_TYPE_PTQ1_0 || tsrc0 == GGML_TYPE_PQ2_0 || tsrc0 == GGML_TYPE_Q4_0 || tsrc0 == GGML_TYPE_TQ1_0);
     const bool bc_out_w = w64 ? (op->ne[0] % 64 != 0 || op->ne[1] % 64 != 0) : bc_out;
 
