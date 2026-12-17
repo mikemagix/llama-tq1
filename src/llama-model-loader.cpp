@@ -1301,6 +1301,23 @@ struct ggml_tensor * llama_model_loader::create_tensor(
             buft = ggml_backend_dev_buffer_type(cpu_dev);
         }
 
+        // A mapped tensor must keep the file layout. Repack only dense Metal projections without mmap.
+        if (t_meta->type == GGML_TYPE_TQ1_0 && op == GGML_OP_MUL_MAT && !use_mmap && !use_direct_io &&
+                !files.empty() && info.layer == LLM_TENSOR_LAYER_REPEATING && ggml_is_matrix(t_meta) && buft_dev) {
+            const char * repack = getenv("LLAMA_METAL_TQ1_REPACK");
+            auto * reg = ggml_backend_dev_backend_reg(buft_dev);
+            if (repack && strcmp(repack, "1") == 0 && reg && strcmp(ggml_backend_reg_name(reg), "MTL") == 0) {
+                ggml_tensor packed = *t_meta;
+                packed.type = GGML_TYPE_PQ2_0;
+                packed.nb[0] = ggml_type_size(packed.type);
+                packed.nb[1] = ggml_row_size(packed.type, packed.ne[0]);
+                packed.nb[2] = packed.nb[3] = packed.nb[1]*packed.ne[1];
+                if (weight_buft_supported(hparams, &packed, op, buft, buft_dev)) {
+                    *t_meta = packed;
+                }
+            }
+        }
+
         if (buft != buft_list->front().second) {
             if (n_tensors_moved == 0) {
                 first_tensor_moved_name = t_meta->name;
@@ -1406,7 +1423,7 @@ struct ggml_tensor * llama_model_loader::create_tensor(
     ggml_set_name(tensor, ggml_get_name(&t_meta));
 
     if (duplicated) {
-        size_data += ggml_nbytes(&t_meta);
+        size_data += ggml_nbytes(cur);
     } else {
         n_created++;
     }
@@ -1574,6 +1591,42 @@ const void * llama_model_loader::load_data_range(const llama_tensor_weight & w, 
     return data;
 }
 
+// Four adjacent bytes supply one PQ2_0 byte at each trit position. Each table byte holds one unsigned trit.
+static void repack_tq1_to_pq2(const uint8_t * src, uint8_t * dst, size_t blocks) {
+    const size_t tq_size = ggml_type_size(GGML_TYPE_TQ1_0);
+    const size_t pq_size = ggml_type_size(GGML_TYPE_PQ2_0);
+    const size_t scale = sizeof(ggml_fp16_t);
+    uint64_t trits[256] = {};
+    for (int b = 0; b < 256; ++b) {
+        uint8_t q = b;
+        for (int n = 0; n < 5; ++n) {
+            trits[b] |= uint64_t((3*q) >> 8) << (8*n);
+            q = uint8_t(3*q);
+        }
+    }
+
+    for (size_t i = 0; i < blocks; ++i, src += tq_size, dst += 2*pq_size) {
+        // Both 128-weight halves keep the original scale.
+        memcpy(dst,           src + tq_size - scale, scale);
+        memcpy(dst + pq_size, src + tq_size - scale, scale);
+
+        const uint8_t * q = src;
+        int offset = 0;
+        for (int width : { 32, 16, 4 }) {
+            const int count = width == 4 ? 4 : 5;
+            for (int j = 0; j < width; j += 4) {
+                const uint64_t codes = trits[q[j]] | (trits[q[j+1]] << 2) | (trits[q[j+2]] << 4) | (trits[q[j+3]] << 6);
+                for (int n = 0; n < count; ++n) {
+                    const int k = offset + (n*width + j)/4;
+                    dst[k + scale*(1 + k/32)] = uint8_t(codes >> (8*n));
+                }
+            }
+            q += width;
+            offset += count*width/4;
+        }
+    }
+}
+
 bool llama_model_loader::load_all_data(
         struct ggml_context * ctx,
         std::vector<ggml_backend_buffer_t> & bufs,
@@ -1719,6 +1772,18 @@ bool llama_model_loader::load_all_data(
         }
 
         size_t n_size = ggml_nbytes(cur);
+
+        if (weight->tensor->type == GGML_TYPE_TQ1_0 && cur->type == GGML_TYPE_PQ2_0) {
+            const size_t size_src = ggml_nbytes(weight->tensor);
+            LLAMA_LOG_DEBUG("%s: repacking %s from tq1_0 to pq2_0\n", __func__, ggml_get_name(cur));
+            std::vector<uint8_t> src(size_src);
+            load_data_range(*weight, 0, size_src, src.data());
+            std::vector<uint8_t> dst(n_size);
+            repack_tq1_to_pq2(src.data(), dst.data(), size_src/ggml_type_size(GGML_TYPE_TQ1_0));
+            ggml_backend_tensor_set(cur, dst.data(), 0, n_size);
+            size_done += size_src;
+            continue;
+        }
 
         const bool from_mapping = use_mmap || lazy.has(cur);
 
